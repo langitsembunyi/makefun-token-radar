@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="rings" aria-hidden="true"><span></span><span></span><span></span><i></i></div>
+    <div>
+      <h1>Token Launch Radar</h1>
+      <p class="tag">Protocols that record no token yet, ranked by what a token would be worth if their record stayed as it is — and how to farm each one.</p>
+    </div>
+  </div>
+  <div class="meta" id="meta"></div>
+</header>
+
+<section class="stats" id="stats" aria-label="Snapshot summary"></section>
+
+<section class="model" aria-label="The value model">
+  <div class="model-formula">
+    <h2>Implied value = TVL × category multiple × momentum × maturity × breadth</h2>
+    <p id="model-note"></p>
+    <div class="formula-chips" id="formula-chips"></div>
+  </div>
+  <div class="model-cats">
+    <h3>Category multiples — priced by live peers in this snapshot</h3>
+    <table class="mini" id="cat-table"></table>
+  </div>
+</section>
+
+<section class="controls" aria-label="Board filters">
+  <label class="ctl grow">Search
+    <input id="f-search" type="search" placeholder="Protocol, slug or category…">
+  </label>
+  <label class="ctl">Category
+    <select id="f-category"></select>
+  </label>
+  <label class="ctl">Chain
+    <select id="f-chain"></select>
+  </label>
+  <label class="ctl">Tier
+    <select id="f-tier">
+      <option value="all">All tiers</option>
+      <option value="watchlist">Watchlist</option>
+      <option value="above-floor">Above-floor finds</option>
+      <option value="early">Early finds</option>
+    </select>
+  </label>
+  <label class="ctl">Sort by
+    <select id="f-sort">
+      <option value="rank">Rank (implied value)</option>
+      <option value="tvl">TVL</option>
+      <option value="change">7-day growth</option>
+      <option value="age">Age tokenless</option>
+      <option value="score">Radar score</option>
+    </select>
+  </label>
+  <label class="ctl check"><input id="f-gainers" type="checkbox"> Gainers only</label>
+  <div class="count" id="count"></div>
+</section>
+
+<main id="board-wrap">
+  <table class="board" id="board">
+    <thead>
+      <tr>
+        <th class="num">Rank</th><th>Protocol</th><th>Category</th><th class="num">TVL</th>
+        <th class="num">7-day</th><th class="num">Age</th><th class="num">Multiple</th>
+        <th class="num">Implied value</th><th>Radar score</th><th>Tier</th>
+      </tr>
+    </thead>
+    <tbody id="board-body"></tbody>
+  </table>
+  <p class="hint">Select a row for the full model breakdown and its farm plan.</p>
+</main>
+
+<section id="detail" hidden></section>
+
+<section class="live" aria-label="Protocols whose token already trades">
+  <h2>Already trading — set aside, not ranked</h2>
+  <p class="live-note">These protocols' tokens already trade, so the market states their value. They are the evidence the category multiples are priced from — never mixed into the pre-token ranking above.</p>
+  <table class="board live-table" id="live-table">
+    <thead><tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Mcap / TVL</th><th class="num">7-day</th></tr></thead>
+    <tbody id="live-body"></tbody>
+  </table>
+</section>
+
+<footer class="method" id="method"></footer>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
