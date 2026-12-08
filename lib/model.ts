@@ -66,7 +66,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-2.1';
+export const MODEL_VERSION = 'radar-3.0';
 
 const DAY_MS = 86_400_000;
 
@@ -119,6 +119,14 @@ function median(sorted: number[]): number {
   return n % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
+/** The q-quantile of a sorted list (nearest rank, clamped): q=0.25 is the first quartile. */
+function quantile(sorted: number[], q: number): number {
+  const n = sorted.length;
+  if (n === 0) return 0;
+  const at = Math.min(n - 1, Math.max(0, Math.floor(q * n)));
+  return sorted[at]!;
+}
+
 const clamp = (x: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, x));
 const round4 = (x: number): number => Math.round(x * 10_000) / 10_000;
 
@@ -126,6 +134,10 @@ const round4 = (x: number): number => Math.round(x * 10_000) / 10_000;
 export interface CategoryPricing {
   category: string;
   multiple: number;
+  /** The peers' first-quartile ratio, shrunk toward the global first quartile: the band's low. */
+  multiple_low: number;
+  /** The peers' third-quartile ratio, shrunk toward the global third quartile: the band's high. */
+  multiple_high: number;
   peer_count: number;
   peer_median: number | null;
   peers: { slug: string; name: string; mcap_usd: number; tvl_usd: number; ratio: number }[];
@@ -137,10 +149,20 @@ export interface CategoryPricing {
  * median is shrunk toward the global median with a prior weight of eight peers, so a single
  * loud peer (a tiny-TVL protocol with a large token) cannot price a whole category.
  */
-export function categoryPricing(snapshot: Snapshot): { byCategory: Map<string, CategoryPricing>; globalMedian: number; liveCount: number } {
+export function categoryPricing(snapshot: Snapshot): {
+  byCategory: Map<string, CategoryPricing>;
+  globalMedian: number;
+  globalQ1: number;
+  globalQ3: number;
+  liveCount: number;
+} {
   const live = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const ratios = live.map((p) => clamp(p.mcap_usd! / p.tvl_usd, 0.01, 2.5)).sort((a, b) => a - b);
   const globalMedian = median(ratios);
+  const globalQ1 = quantile(ratios, 0.25);
+  const globalQ3 = quantile(ratios, 0.75);
+  /** Shrink one category statistic toward its global counterpart with the same prior weight. */
+  const shrink = (stat: number, global: number, n: number): number => round4(clamp((n * stat + 8 * global) / (n + 8), 0.04, 1.1));
   const grouped = new Map<string, { p: SnapshotProtocol; ratio: number }[]>();
   for (const p of live) {
     const key = p.category ?? 'Uncategorised';
@@ -150,21 +172,37 @@ export function categoryPricing(snapshot: Snapshot): { byCategory: Map<string, C
   }
   const byCategory = new Map<string, CategoryPricing>();
   for (const [category, list] of grouped) {
-    const catMedian = median(list.map((x) => x.ratio).sort((a, b) => a - b));
+    const sorted = list.map((x) => x.ratio).sort((a, b) => a - b);
+    const catMedian = median(sorted);
     const n = list.length;
-    const blended = (n * catMedian + 8 * globalMedian) / (n + 8);
     const peers = [...list]
       .sort((a, b) => (b.p.mcap_usd ?? 0) - (a.p.mcap_usd ?? 0))
       .slice(0, 3)
       .map((x) => ({ slug: x.p.slug, name: x.p.name, mcap_usd: x.p.mcap_usd!, tvl_usd: x.p.tvl_usd, ratio: round4(x.ratio) }));
-    byCategory.set(category, { category, multiple: round4(clamp(blended, 0.04, 1.1)), peer_count: n, peer_median: round4(catMedian), peers });
+    byCategory.set(category, {
+      category,
+      multiple: shrink(catMedian, globalMedian, n),
+      multiple_low: shrink(quantile(sorted, 0.25), globalQ1, n),
+      multiple_high: shrink(quantile(sorted, 0.75), globalQ3, n),
+      peer_count: n,
+      peer_median: round4(catMedian),
+      peers,
+    });
   }
-  return { byCategory, globalMedian: round4(globalMedian), liveCount: live.length };
+  return { byCategory, globalMedian: round4(globalMedian), globalQ1: round4(globalQ1), globalQ3: round4(globalQ3), liveCount: live.length };
 }
 
-/** The multiple for a category with no live peers at all: the global median, clamped. */
-function fallbackPricing(category: string, globalMedian: number): CategoryPricing {
-  return { category, multiple: round4(clamp(globalMedian, 0.04, 1.1)), peer_count: 0, peer_median: null, peers: [] };
+/** The pricing for a category with no live peers at all: the global median and quartiles. */
+function fallbackPricing(category: string, globalMedian: number, globalQ1: number, globalQ3: number): CategoryPricing {
+  return {
+    category,
+    multiple: round4(clamp(globalMedian, 0.04, 1.1)),
+    multiple_low: round4(clamp(globalQ1, 0.04, 1.1)),
+    multiple_high: round4(clamp(globalQ3, 0.04, 1.1)),
+    peer_count: 0,
+    peer_median: null,
+    peers: [],
+  };
 }
 
 /** Least-squares slope of y on x; 0 when x does not vary. */
