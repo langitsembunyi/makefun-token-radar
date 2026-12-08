@@ -69,24 +69,37 @@
   $('model-note').textContent =
     'The category multiple is the median market-cap-to-TVL ratio of the ' + DATA.live_count +
     ' live-token protocols in this snapshot, priced category by category (global median ' +
-    DATA.global_median.toFixed(3) + '×). Momentum reads the seven-day TVL change, maturity ' +
-    'rewards years run tokenless, breadth counts chains. Every row prints its four factors — ' +
-    'recompute any value by hand.';
+    DATA.global_median.toFixed(3) + '×). The scale factor fits how those same peers\u2019 multiples ' +
+    'fall as TVL grows (slope ' + DATA.scale_beta.toFixed(2) + '), so a giant is not priced like a ' +
+    'minnow. Momentum reads the seven-day TVL change, maturity rewards years run tokenless, ' +
+    'breadth counts chains. Every row prints its five factors — recompute any value by hand.';
   $('formula-chips').innerHTML = [
     ['Category multiple', 'live-peer median, clamped 0.04–1.10'],
+    ['Scale', '(TVL / ' + money(DATA.tvl_ref_usd) + ')^' + DATA.scale_beta.toFixed(2) + ', clamped 0.4–2.5'],
     ['Momentum', '1 + 0.004 × clamp(7d, −25, +50)'],
     ['Maturity', '0.75 + 0.45 × (1 − e^(−age/540))'],
     ['Breadth', '1 + 0.02 × min(chains − 1, 10)'],
   ].map(function (c) { return '<span class="chip"><b>' + c[0] + '</b> · ' + c[1] + '</span>'; }).join('');
+  $('loo-line').innerHTML =
+    '<b>Model check, leave-one-out:</b> price each of the ' + DATA.loo.n + ' live tokens from the other ' +
+    (DATA.loo.n - 1) + ' and the median prediction lands within <b>×' + DATA.loo.median_factor.toFixed(1) +
+    '</b> of its real market cap (' + Math.round(DATA.loo.within_2x * 100) + '% within ×2). Without the scale factor it is ×' +
+    DATA.loo.median_factor_no_scale.toFixed(1) + ' — the factor earns its place on the snapshot\u2019s own evidence.';
 
   var boardCats = {};
   DATA.rows.forEach(function (r) { boardCats[r.category || 'Uncategorised'] = true; });
-  var catRows = DATA.categories.filter(function (c) { return boardCats[c.category]; }).slice(0, 9).map(function (c) {
-    return '<tr><td>' + esc(c.category) + '</td><td class="n mult">' + c.multiple.toFixed(3) + '×</td>' +
-      '<td class="n">' + c.peer_count + (c.peer_count === 1 ? ' peer' : ' peers') + '</td><td class="n">' + (c.peer_median == null ? '—' : c.peer_median.toFixed(3) + '×') + '</td></tr>';
+  var chartCats = DATA.categories.filter(function (c) { return boardCats[c.category]; }).slice(0, 8);
+  $('cat-chart').innerHTML = chartCats.map(function (c) {
+    var w = Math.max(4, (c.multiple / 1.1) * 100);
+    var g = (DATA.global_median / 1.1) * 100;
+    return '<div class="cat-row"><span class="cat-name">' + esc(c.category) + '</span>' +
+      '<span class="cat-bar"><i style="width:' + w.toFixed(1) + '%"></i><em style="left:' + g.toFixed(1) + '%"></em></span>' +
+      '<span class="cat-val">' + c.multiple.toFixed(3) + '×</span>' +
+      '<span class="cat-peers">' + c.peer_count + (c.peer_count === 1 ? ' peer' : ' peers') + '</span></div>';
   }).join('');
-  $('cat-table').innerHTML =
-    '<tr><th>Category</th><th class="n">Multiple</th><th class="n">Live peers</th><th class="n">Peer median</th></tr>' + catRows;
+  $('cat-note').textContent =
+    'Bars are the multiples applied, shrunk toward the global median (tick, ' + DATA.global_median.toFixed(3) +
+    '×) with a prior weight of eight peers, so one loud peer cannot price a whole category. Peer counts are the live tokens behind each bar.';
 
   /* ---------- filters ---------- */
   var state = { q: '', category: 'all', chain: 'all', tier: 'all', sort: 'rank', gainers: false };
@@ -131,16 +144,19 @@
       $('board-body').innerHTML = '<tr><td colspan="10" class="empty">No protocol matches these filters. Loosen one and the board refills.</td></tr>';
       return;
     }
+    var topLog = Math.log(Math.max(2, topValue));
     $('board-body').innerHTML = rows.map(function (r) {
-      return '<tr data-slug="' + esc(r.slug) + '"' + (r.rank <= 3 ? ' class="top3"' : '') + '>' +
-        '<td class="num rank">' + r.rank + '</td>' +
+      var medal = r.rank === 1 ? ' gold' : r.rank === 2 ? ' silver' : r.rank === 3 ? ' bronze' : '';
+      var vw = Math.max(3, (Math.log(Math.max(2, r.implied_value_usd)) / topLog) * 100);
+      return '<tr data-slug="' + esc(r.slug) + '"' + (r.rank <= 3 ? ' class="top3"' : r.rank <= 10 ? ' class="top10"' : '') + '>' +
+        '<td class="num rank"><span class="medal' + medal + '">' + r.rank + '</span></td>' +
         '<td class="proto"><div class="name">' + esc(r.name) + '</div><div class="sub">' + esc(r.slug) + ' · ' + r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's') + '</div></td>' +
-        '<td class="cat">' + esc(r.category || 'Uncategorised') + '</td>' +
+        '<td class="cat"><span class="catchip">' + esc(r.category || 'Uncategorised') + '</span></td>' +
         '<td class="num">' + money(r.tvl_usd) + '</td>' +
         '<td class="num">' + pct(r.change_7d) + '</td>' +
         '<td class="num">' + ageText(r.age_days) + '</td>' +
         '<td class="num mult-cell">' + r.factors.category_multiple.toFixed(3) + '×</td>' +
-        '<td class="num value">' + money(r.implied_value_usd) + '</td>' +
+        '<td class="num value"><span class="vnum">' + money(r.implied_value_usd) + '</span><span class="vbar"><i style="width:' + vw.toFixed(1) + '%"></i></span></td>' +
         '<td><div class="score"><div class="bar"><i style="width:' + r.radar_score + '%"></i></div><span class="n">' + r.radar_score + '</span></div></td>' +
         '<td><span class="tier ' + r.tier + '">' + tierLabel(r.tier) + '</span></td></tr>';
     }).join('');
@@ -155,6 +171,23 @@
     return '<div class="factor"><div class="row"><span>' + label + '</span><b>' + value.toFixed(3) + '×</b></div>' +
       '<div class="bar"><i class="' + cls + '" style="width:' + w.toFixed(1) + '%"></i></div>' +
       '<div class="why">' + why + '</div></div>';
+  }
+
+  function waterfall(r) {
+    var f = r.factors;
+    var steps = [
+      ['TVL', r.tvl_usd, ''],
+      ['× category ' + f.category_multiple.toFixed(3), r.tvl_usd * f.category_multiple, ''],
+      ['× scale ' + f.scale_multiplier.toFixed(3), r.tvl_usd * f.category_multiple * f.scale_multiplier, 'sky'],
+      ['× momentum ' + f.momentum_multiplier.toFixed(3), r.tvl_usd * f.category_multiple * f.scale_multiplier * f.momentum_multiplier, 'amber'],
+      ['× maturity ' + f.maturity_multiplier.toFixed(3), r.tvl_usd * f.category_multiple * f.scale_multiplier * f.momentum_multiplier * f.maturity_multiplier, 'violet'],
+      ['× breadth ' + f.breadth_multiplier.toFixed(3), r.implied_value_usd, 'final'],
+    ];
+    var maxLog = Math.log(Math.max(r.tvl_usd, r.implied_value_usd));
+    return '<div class="waterfall"><h4>Value build-up, step by step</h4>' + steps.map(function (s) {
+      var w = Math.max(4, (Math.log(Math.max(2, s[1])) / maxLog) * 100);
+      return '<div class="wf-row"><span class="wf-label">' + s[0] + '</span><span class="wf-bar"><i class="' + s[2] + '" style="width:' + w.toFixed(1) + '%"></i></span><span class="wf-val">' + money(s[1]) + '</span></div>';
+    }).join('') + '</div>';
   }
 
   function splitStep(s) {
@@ -184,17 +217,25 @@
       '<div class="k" style="margin-top:3px">radar score ' + r.radar_score + ' / 100</div></div></div>' +
       '<div class="detail-grid"><div><h3>How the value is built</h3>' +
       factorBar('Category multiple', f.category_multiple, 1.1, '', 'Median mcap/TVL of live ' + esc(r.category || 'uncategorised') + ' peers in this snapshot (' + r.peer_count + (r.peer_count === 1 ? ' peer' : ' peers') + '), shrunk toward the global median so one loud peer cannot price the category.') +
+      factorBar('Scale', f.scale_multiplier, 2.5, 'sky', 'Live multiples fall as TVL grows (fitted slope ' + DATA.scale_beta.toFixed(2) + ' on log TVL, reference ' + money(DATA.tvl_ref_usd) + '). At ' + money(r.tvl_usd) + ' of TVL the market\u2019s own size discount is ' + f.scale_multiplier.toFixed(3) + '×, clamped to 0.4–2.5 so size tempers but never decides.') +
       factorBar('Momentum', f.momentum_multiplier, 1.2, 'amber', 'Seven-day TVL change ' + (r.change_7d == null ? 'unreported, counted flat' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '%') + ', clamped to −25…+50 so one week cannot decide the board.') +
       factorBar('Maturity', f.maturity_multiplier, 1.2, 'violet', r.age_days == null ? 'Listing date unreported; counted at 0.92×, just below a one-year-old protocol.' : 'Tracked tokenless for ' + r.age_days + ' days since ' + esc(r.listed_at) + '; the curve flattens near 1.20× after about three years.') +
       factorBar('Breadth', f.breadth_multiplier, 1.2, '', r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's') + ' counted by DefiLlama: ' + esc(r.chains.slice(0, 6).join(', ')) + (r.chains.length > 6 ? ', …' : '') + '.') +
-      '<div class="equation">' + money(r.tvl_usd) + ' × ' + f.category_multiple.toFixed(3) + ' × ' + f.momentum_multiplier.toFixed(3) + ' × ' + f.maturity_multiplier.toFixed(3) + ' × ' + f.breadth_multiplier.toFixed(3) + ' = <b>' + moneyFull(r.implied_value_usd) + '</b></div>' +
+      waterfall(r) +
+      '<div class="equation">' + money(r.tvl_usd) + ' × ' + f.category_multiple.toFixed(3) + ' × ' + f.scale_multiplier.toFixed(3) + ' × ' + f.momentum_multiplier.toFixed(3) + ' × ' + f.maturity_multiplier.toFixed(3) + ' × ' + f.breadth_multiplier.toFixed(3) + ' = <b>' + moneyFull(r.implied_value_usd) + '</b></div>' +
       '<div class="facts">' +
       '<div class="fact"><div class="k">TVL</div><div class="v">' + moneyFull(r.tvl_usd) + '</div></div>' +
       '<div class="fact"><div class="k">7-day change</div><div class="v">' + (r.change_7d == null ? 'n/a' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(2) + '%') + '</div></div>' +
       '<div class="fact"><div class="k">Tokenless age</div><div class="v">' + ageText(r.age_days) + '</div></div>' +
       '<div class="fact"><div class="k">Chains</div><div class="v">' + r.chains.length + '</div></div>' +
       '</div>' + peers + '</div>' +
-      '<div><h3>Farm plan — seven steps</h3><ol class="farm">' +
+      '<div><h3>Farm plan — seven steps</h3>' +
+      '<div class="farm-summary">' +
+      '<span class="chip">Capital at work <b>$' + r.farm_capital_usd + '</b></span>' +
+      '<span class="chip">Chain <b>' + esc(r.farm_chain) + '</b></span>' +
+      '<span class="chip">Hold <b>≥ ' + r.farm_hold_days + ' days</b></span>' +
+      '<span class="chip">Weekly upkeep <b>~10 min + gas</b></span></div>' +
+      '<ol class="farm">' +
       r.farm_steps.map(function (s) {
         var p = splitStep(s);
         return '<li><div class="action">' + esc(p.action) + '</div><div class="chips">' +
@@ -225,9 +266,12 @@
 
   /* ---------- methodology ---------- */
   $('method').innerHTML =
-    '<div><h3>The model</h3><p><span class="mono">implied = TVL × category × momentum × maturity × breadth</span></p>' +
+    '<div><h3>The model</h3><p><span class="mono">implied = TVL × category × scale × momentum × maturity × breadth</span></p>' +
     '<p>Category multiples come from the snapshot itself: the median market-cap-to-TVL ratio of its ' + DATA.live_count +
-    ' live-token protocols, category by category (global median ' + DATA.global_median.toFixed(3) + '×), each shrunk toward that median with a prior weight of eight peers so one loud peer cannot price a category. Multiples are clamped to 0.04–1.10×.</p></div>' +
+    ' live-token protocols, category by category (global median ' + DATA.global_median.toFixed(3) + '×), each shrunk toward that median with a prior weight of eight peers so one loud peer cannot price a category. Multiples are clamped to 0.04–1.10×. The scale factor fits the same peers\u2019 size discount — log multiple falls with log TVL at slope ' +
+    DATA.scale_beta.toFixed(2) + ' — and is clamped to 0.4–2.5× around the median live TVL of ' + money(DATA.tvl_ref_usd) + '.</p>' +
+    '<p>Checked leave-one-out on those ' + DATA.loo.n + ' live tokens, the model prices half of them within ×' + DATA.loo.median_factor.toFixed(1) +
+    ' of market cap; dropping the scale factor worsens that to ×' + DATA.loo.median_factor_no_scale.toFixed(1) + '. Market caps are dispersed, so the board is a ranking with stated uncertainty, not a price forecast.</p></div>' +
     '<div><h3>Who is ranked</h3><p>Every protocol the snapshot records with no token that is a protocol in its own right — ' + DATA.board_size +
     ' of ' + DATA.scanned + ' scanned. Exchanges and wrapped, staked or bridged products of trading tokens are excluded; the ' + DATA.watchlist_size +
     '-slug watchlist is covered in full and treated as a floor, so above-floor protocols it left out and early protocols below ' + money(DATA.floor_usd) + ' rank on the same terms.</p></div>' +

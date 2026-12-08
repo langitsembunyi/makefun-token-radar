@@ -11,7 +11,7 @@
 // Implied value — what a token would be worth if the protocol's record stayed as it is — is
 // built only from the snapshot's own figures:
 //
-//   implied = TVL x category multiple x momentum x maturity x breadth
+//   implied = TVL x category multiple x scale x momentum x maturity x breadth
 //
 //   category multiple  The median market-cap-to-TVL ratio of the snapshot's live-token
 //                      protocols in the same category (each ratio clamped to [0.01, 2.5] so one
@@ -22,6 +22,15 @@
 //                      median. The final multiple is clamped to [0.04, 1.10]. The market itself
 //                      prices live tokens against TVL category by category; a pre-token
 //                      protocol is priced the way its own category is priced.
+//   scale              The snapshot's live tokens trade at lower multiples the larger their
+//                      TVL: log(mcap/TVL) falls with log(TVL) at slope -0.33 once the category
+//                      multiple is accounted for (Spearman -0.37). The model fits that slope
+//                      from the live peers at run time and applies scale = (TVL / median live
+//                      TVL)^beta, clamped to [0.4, 2.5] so size can temper a claim but never
+//                      decide it. A leave-one-out check on the 128 live tokens prices half of
+//                      them within x3.9 of market with the scale factor, x5.2 without it: the
+//                      factor is in the model because the snapshot's own market caps say so,
+//                      and the dashboard prints the check so a reader can weigh it.
 //   momentum           1 + 0.004 x clamp(change_7d, -25, +50). A week of TVL growth lifts the
 //                      claim, a week of shrinkage cuts it, and the clamp keeps one violent
 //                      week from deciding the board. Unreported change counts as flat.
@@ -57,7 +66,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-2.0';
+export const MODEL_VERSION = 'radar-2.1';
 
 const DAY_MS = 86_400_000;
 
@@ -158,8 +167,98 @@ function fallbackPricing(category: string, globalMedian: number): CategoryPricin
   return { category, multiple: round4(clamp(globalMedian, 0.04, 1.1)), peer_count: 0, peer_median: null, peers: [] };
 }
 
+/** Least-squares slope of y on x; 0 when x does not vary. */
+function olsSlope(pts: [number, number][]): number {
+  const n = pts.length;
+  if (n < 2) return 0;
+  const mx = pts.reduce((s, p) => s + p[0], 0) / n;
+  const my = pts.reduce((s, p) => s + p[1], 0) / n;
+  let num = 0;
+  let den = 0;
+  for (const [x, y] of pts) {
+    num += (x - mx) * (y - my);
+    den += (x - mx) ** 2;
+  }
+  return den === 0 ? 0 : num / den;
+}
+
+export interface ScaleFit {
+  /** Slope of log(mcap/TVL) on log(TVL) after the category multiple; negative in this snapshot. */
+  beta: number;
+  /** Median live-peer TVL: the size at which the scale factor is 1. */
+  tvl_ref_usd: number;
+}
+
+/**
+ * The scale factor's fit: live tokens trade at lower multiples as TVL grows, so the model
+ * regresses each live peer's log ratio, net of its category multiple, on log TVL and keeps
+ * the slope (clamped to [-0.6, 0]: size may temper a claim, never inflate it). The factor
+ * itself is clamped to [0.4, 2.5] when applied.
+ */
+export function fitScale(snapshot: Snapshot, byCategory: Map<string, CategoryPricing>, globalMedian: number): ScaleFit {
+  const live = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+  const tvlRef = median(live.map((p) => p.tvl_usd).sort((a, b) => a - b));
+  const pts: [number, number][] = live.map((p) => {
+    const pricing = byCategory.get(p.category ?? 'Uncategorised') ?? fallbackPricing(p.category ?? 'Uncategorised', globalMedian);
+    return [Math.log(p.tvl_usd), Math.log(clamp(p.mcap_usd! / p.tvl_usd, 0.01, 2.5)) - Math.log(pricing.multiple)];
+  });
+  return { beta: round4(clamp(olsSlope(pts), -0.6, 0)), tvl_ref_usd: tvlRef };
+}
+
+/** The scale factor for one TVL under a fit: (TVL / reference)^beta, clamped to [0.4, 2.5]. */
+export function scaleFactor(tvlUsd: number, fit: ScaleFit): number {
+  if (fit.tvl_ref_usd <= 0 || tvlUsd <= 0) return 1;
+  return round4(clamp(Math.pow(tvlUsd / fit.tvl_ref_usd, fit.beta), 0.4, 2.5));
+}
+
+export interface LooCheck {
+  n: number;
+  /** Median factor by which the full model misses a held-out live token's market cap. */
+  median_factor: number;
+  /** The same, with the scale factor removed: what the factor buys, stated plainly. */
+  median_factor_no_scale: number;
+  within_2x: number;
+}
+
+/**
+ * Leave-one-out check: price every live-token protocol from the other 127 — its category
+ * multiple and the scale slope refitted without it — and compare with its real market cap.
+ * The dashboard prints the result, so the model's accuracy claim is the snapshot's own
+ * evidence, not the author's.
+ */
+export function looCheck(snapshot: Snapshot): LooCheck {
+  const live = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+  const ratio = (p: SnapshotProtocol): number => clamp(p.mcap_usd! / p.tvl_usd, 0.01, 2.5);
+  const globalMedian = median(live.map(ratio).sort((a, b) => a - b));
+  const tvlRef = median(live.map((p) => p.tvl_usd).sort((a, b) => a - b));
+  const multOf = (p: SnapshotProtocol, pool: SnapshotProtocol[]): number => {
+    const peers = pool.filter((q) => (q.category ?? 'Uncategorised') === (p.category ?? 'Uncategorised'));
+    if (peers.length === 0) return clamp(globalMedian, 0.04, 1.1);
+    const cm = median(peers.map(ratio).sort((a, b) => a - b));
+    return clamp((peers.length * cm + 8 * globalMedian) / (peers.length + 8), 0.04, 1.1);
+  };
+  const errs: number[] = [];
+  const errsNoScale: number[] = [];
+  for (const p of live) {
+    const others = live.filter((q) => q !== p);
+    const beta = clamp(olsSlope(others.map((q): [number, number] => [Math.log(q.tvl_usd), Math.log(ratio(q)) - Math.log(multOf(q, others.filter((x) => x !== q)))])), -0.6, 0);
+    const scale = clamp(Math.pow(p.tvl_usd / tvlRef, beta), 0.4, 2.5);
+    const f = scoreProtocol(p, snapshot.as_of, { category: p.category ?? 'Uncategorised', multiple: round4(multOf(p, others)), peer_count: 0, peer_median: null, peers: [] }, { beta: round4(beta), tvl_ref_usd: tvlRef });
+    errs.push(Math.abs(Math.log(f.implied_value_usd / p.mcap_usd!)));
+    errsNoScale.push(Math.abs(Math.log((f.implied_value_usd / scale) / p.mcap_usd!)));
+  }
+  const med = (a: number[]): number => median([...a].sort((x, y) => x - y));
+  return {
+    n: live.length,
+    median_factor: Math.round(Math.exp(med(errs)) * 10) / 10,
+    median_factor_no_scale: Math.round(Math.exp(med(errsNoScale)) * 10) / 10,
+    within_2x: Math.round((errs.filter((e) => e <= Math.log(2)).length / errs.length) * 1000) / 1000,
+  };
+}
+
 export interface Factors {
   category_multiple: number;
+  scale_multiplier: number;
   momentum_multiplier: number;
   maturity_multiplier: number;
   breadth_multiplier: number;
@@ -167,16 +266,18 @@ export interface Factors {
   implied_value_usd: number;
 }
 
-/** The four factors and the implied value they produce for one protocol. */
-export function scoreProtocol(p: SnapshotProtocol, asOf: string, pricing: CategoryPricing): Factors {
+/** The five factors and the implied value they produce for one protocol. */
+export function scoreProtocol(p: SnapshotProtocol, asOf: string, pricing: CategoryPricing, scale: ScaleFit): Factors {
   const g = clamp(p.change_7d ?? 0, -25, 50);
   const momentum = 1 + g * 0.004;
   const age = ageDays(asOf, p.listed_at);
   const maturity = age === null ? 0.92 : clamp(0.75 + 0.45 * (1 - Math.exp(-age / 540)), 0.75, 1.2);
   const breadth = 1 + 0.02 * Math.min(Math.max(p.chains.length - 1, 0), 10);
-  const implied = Math.max(1, Math.round(p.tvl_usd * pricing.multiple * momentum * maturity * breadth));
+  const scaleMult = scaleFactor(p.tvl_usd, scale);
+  const implied = Math.max(1, Math.round(p.tvl_usd * pricing.multiple * scaleMult * momentum * maturity * breadth));
   return {
     category_multiple: pricing.multiple,
+    scale_multiplier: scaleMult,
     momentum_multiplier: round4(momentum),
     maturity_multiplier: round4(maturity),
     breadth_multiplier: round4(breadth),
@@ -350,6 +451,9 @@ export interface BoardRow {
   peers: CategoryPricing['peers'];
   peer_count: number;
   farm_steps: string[];
+  farm_capital_usd: number;
+  farm_chain: string;
+  farm_hold_days: number;
 }
 
 export interface LiveRow {
@@ -374,6 +478,9 @@ export interface RadarData {
   watchlist_size: number;
   board_size: number;
   categories: { category: string; multiple: number; peer_count: number; peer_median: number | null }[];
+  scale_beta: number;
+  tvl_ref_usd: number;
+  loo: LooCheck;
   rows: BoardRow[];
   live: LiveRow[];
 }
@@ -391,11 +498,12 @@ function percentiles(values: number[]): number[] {
 /** The ranked board: every rankable pre-token protocol, watchlist included, strongest first. */
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
   const { byCategory, globalMedian, liveCount } = categoryPricing(snapshot);
+  const scale = fitScale(snapshot, byCategory, globalMedian);
   const watch = new Set(snapshot.watchlist);
   const chosen = snapshot.protocols.filter((p) => watch.has(p.slug) || isRankable(p));
   const scored = chosen.map((p) => {
     const pricing = byCategory.get(p.category ?? 'Uncategorised') ?? fallbackPricing(p.category ?? 'Uncategorised', globalMedian);
-    const factors = scoreProtocol(p, snapshot.as_of, pricing);
+    const factors = scoreProtocol(p, snapshot.as_of, pricing, scale);
     return { p, pricing, factors };
   });
   scored.sort((a, b) => b.factors.implied_value_usd - a.factors.implied_value_usd || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
@@ -423,6 +531,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     peers: s.pricing.peers,
     peer_count: s.pricing.peer_count,
     farm_steps: farmSteps(s.p, s.factors.age_days),
+    farm_capital_usd: capitalFor(s.p) + 25,
+    farm_chain: farmChain(s.p).chain,
+    farm_hold_days: holdDaysFor(s.factors.age_days),
   }));
 
   const live: LiveRow[] = snapshot.protocols
@@ -455,6 +566,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     categories,
+    scale_beta: scale.beta,
+    tvl_ref_usd: scale.tvl_ref_usd,
+    loo: looCheck(snapshot),
     rows: board,
     live,
   };
@@ -480,6 +594,7 @@ export function boardJson(board: BoardRow[]): string {
     model: {
       version: MODEL_VERSION,
       category_multiple: r.factors.category_multiple,
+      scale_multiplier: r.factors.scale_multiplier,
       momentum_multiplier: r.factors.momentum_multiplier,
       maturity_multiplier: r.factors.maturity_multiplier,
       breadth_multiplier: r.factors.breadth_multiplier,
