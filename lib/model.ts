@@ -42,8 +42,16 @@
 //   breadth            1 + 0.02 x min(chains - 1, 10). Every extra chain is distribution a
 //                      token would inherit, capped at ten so chain count cannot swamp TVL.
 //
+// Two honesty devices ride along with every value. First, an uncertainty band: the category
+// peers' interquartile range, shrunk the same way as the median, gives a low and high
+// multiple, so each row carries the value range its own peer evidence supports instead of a
+// bare point claim — market caps are dispersed (the leave-one-out check above is the proof),
+// and the board says so on every row. Second, a sensitivity rank: where the row would sit
+// if every protocol were priced at the global median multiple, so a reader can see how much
+// of a rank is the category evidence and how much is the protocol itself.
+//
 // No protocol name is special-cased anywhere: the same function scores every row, and the
-// dashboard prints each row's four factors so a reader can recompute its value by hand.
+// dashboard prints each row's five factors so a reader can recompute its value by hand.
 
 export interface SnapshotProtocol {
   slug: string;
@@ -233,11 +241,11 @@ export interface ScaleFit {
  * the slope (clamped to [-0.6, 0]: size may temper a claim, never inflate it). The factor
  * itself is clamped to [0.4, 2.5] when applied.
  */
-export function fitScale(snapshot: Snapshot, byCategory: Map<string, CategoryPricing>, globalMedian: number): ScaleFit {
+export function fitScale(snapshot: Snapshot, byCategory: Map<string, CategoryPricing>, globalMedian: number, globalQ1: number, globalQ3: number): ScaleFit {
   const live = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const tvlRef = median(live.map((p) => p.tvl_usd).sort((a, b) => a - b));
   const pts: [number, number][] = live.map((p) => {
-    const pricing = byCategory.get(p.category ?? 'Uncategorised') ?? fallbackPricing(p.category ?? 'Uncategorised', globalMedian);
+    const pricing = byCategory.get(p.category ?? 'Uncategorised') ?? fallbackPricing(p.category ?? 'Uncategorised', globalMedian, globalQ1, globalQ3);
     return [Math.log(p.tvl_usd), Math.log(clamp(p.mcap_usd! / p.tvl_usd, 0.01, 2.5)) - Math.log(pricing.multiple)];
   });
   return { beta: round4(clamp(olsSlope(pts), -0.6, 0)), tvl_ref_usd: tvlRef };
@@ -267,7 +275,10 @@ export interface LooCheck {
 export function looCheck(snapshot: Snapshot): LooCheck {
   const live = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const ratio = (p: SnapshotProtocol): number => clamp(p.mcap_usd! / p.tvl_usd, 0.01, 2.5);
-  const globalMedian = median(live.map(ratio).sort((a, b) => a - b));
+  const allRatios = live.map(ratio).sort((a, b) => a - b);
+  const globalMedian = median(allRatios);
+  const globalQ1 = quantile(allRatios, 0.25);
+  const globalQ3 = quantile(allRatios, 0.75);
   const tvlRef = median(live.map((p) => p.tvl_usd).sort((a, b) => a - b));
   const multOf = (p: SnapshotProtocol, pool: SnapshotProtocol[]): number => {
     const peers = pool.filter((q) => (q.category ?? 'Uncategorised') === (p.category ?? 'Uncategorised'));
@@ -281,7 +292,16 @@ export function looCheck(snapshot: Snapshot): LooCheck {
     const others = live.filter((q) => q !== p);
     const beta = clamp(olsSlope(others.map((q): [number, number] => [Math.log(q.tvl_usd), Math.log(ratio(q)) - Math.log(multOf(q, others.filter((x) => x !== q)))])), -0.6, 0);
     const scale = clamp(Math.pow(p.tvl_usd / tvlRef, beta), 0.4, 2.5);
-    const f = scoreProtocol(p, snapshot.as_of, { category: p.category ?? 'Uncategorised', multiple: round4(multOf(p, others)), peer_count: 0, peer_median: null, peers: [] }, { beta: round4(beta), tvl_ref_usd: tvlRef });
+    const pricing: CategoryPricing = {
+      category: p.category ?? 'Uncategorised',
+      multiple: round4(multOf(p, others)),
+      multiple_low: round4(clamp(globalQ1, 0.04, 1.1)),
+      multiple_high: round4(clamp(globalQ3, 0.04, 1.1)),
+      peer_count: 0,
+      peer_median: null,
+      peers: [],
+    };
+    const f = scoreProtocol(p, snapshot.as_of, pricing, { beta: round4(beta), tvl_ref_usd: tvlRef }, globalMedian);
     errs.push(Math.abs(Math.log(f.implied_value_usd / p.mcap_usd!)));
     errsNoScale.push(Math.abs(Math.log((f.implied_value_usd / scale) / p.mcap_usd!)));
   }
@@ -302,17 +322,27 @@ export interface Factors {
   breadth_multiplier: number;
   age_days: number | null;
   implied_value_usd: number;
+  /** Implied value at the peers' first-quartile multiple: the low end of the evidence band. */
+  value_low_usd: number;
+  /** Implied value at the peers' third-quartile multiple: the high end of the evidence band. */
+  value_high_usd: number;
+  /** Implied value if priced at the global median multiple: the sensitivity comparison. */
+  value_at_global_usd: number;
 }
 
-/** The five factors and the implied value they produce for one protocol. */
-export function scoreProtocol(p: SnapshotProtocol, asOf: string, pricing: CategoryPricing, scale: ScaleFit): Factors {
+/** The five factors, the implied value they produce, its evidence band, and its sensitivity twin. */
+export function scoreProtocol(p: SnapshotProtocol, asOf: string, pricing: CategoryPricing, scale: ScaleFit, globalMedian: number): Factors {
   const g = clamp(p.change_7d ?? 0, -25, 50);
   const momentum = 1 + g * 0.004;
   const age = ageDays(asOf, p.listed_at);
   const maturity = age === null ? 0.92 : clamp(0.75 + 0.45 * (1 - Math.exp(-age / 540)), 0.75, 1.2);
   const breadth = 1 + 0.02 * Math.min(Math.max(p.chains.length - 1, 0), 10);
   const scaleMult = scaleFactor(p.tvl_usd, scale);
-  const implied = Math.max(1, Math.round(p.tvl_usd * pricing.multiple * scaleMult * momentum * maturity * breadth));
+  const rest = scaleMult * momentum * maturity * breadth;
+  const implied = Math.max(1, Math.round(p.tvl_usd * pricing.multiple * rest));
+  const low = Math.max(1, Math.round(p.tvl_usd * Math.min(pricing.multiple_low, pricing.multiple) * rest));
+  const high = Math.max(low, Math.round(p.tvl_usd * Math.max(pricing.multiple_high, pricing.multiple) * rest));
+  const atGlobal = Math.max(1, Math.round(p.tvl_usd * clamp(globalMedian, 0.04, 1.1) * rest));
   return {
     category_multiple: pricing.multiple,
     scale_multiplier: scaleMult,
@@ -321,6 +351,9 @@ export function scoreProtocol(p: SnapshotProtocol, asOf: string, pricing: Catego
     breadth_multiplier: round4(breadth),
     age_days: age,
     implied_value_usd: implied,
+    value_low_usd: low,
+    value_high_usd: high,
+    value_at_global_usd: atGlobal,
   };
 }
 
@@ -492,6 +525,8 @@ export interface BoardRow {
   farm_capital_usd: number;
   farm_chain: string;
   farm_hold_days: number;
+  /** Where this row would rank if every protocol were priced at the global median multiple. */
+  rank_at_global: number;
 }
 
 export interface LiveRow {
@@ -515,7 +550,9 @@ export interface RadarData {
   scanned: number;
   watchlist_size: number;
   board_size: number;
-  categories: { category: string; multiple: number; peer_count: number; peer_median: number | null }[];
+  categories: { category: string; multiple: number; multiple_low: number; multiple_high: number; peer_count: number; peer_median: number | null }[];
+  peer_ratio_q1: number;
+  peer_ratio_q3: number;
   scale_beta: number;
   tvl_ref_usd: number;
   loo: LooCheck;
@@ -535,16 +572,21 @@ function percentiles(values: number[]): number[] {
 
 /** The ranked board: every rankable pre-token protocol, watchlist included, strongest first. */
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
-  const { byCategory, globalMedian, liveCount } = categoryPricing(snapshot);
-  const scale = fitScale(snapshot, byCategory, globalMedian);
+  const { byCategory, globalMedian, globalQ1, globalQ3, liveCount } = categoryPricing(snapshot);
+  const scale = fitScale(snapshot, byCategory, globalMedian, globalQ1, globalQ3);
   const watch = new Set(snapshot.watchlist);
   const chosen = snapshot.protocols.filter((p) => watch.has(p.slug) || isRankable(p));
   const scored = chosen.map((p) => {
-    const pricing = byCategory.get(p.category ?? 'Uncategorised') ?? fallbackPricing(p.category ?? 'Uncategorised', globalMedian);
-    const factors = scoreProtocol(p, snapshot.as_of, pricing, scale);
+    const pricing = byCategory.get(p.category ?? 'Uncategorised') ?? fallbackPricing(p.category ?? 'Uncategorised', globalMedian, globalQ1, globalQ3);
+    const factors = scoreProtocol(p, snapshot.as_of, pricing, scale, globalMedian);
     return { p, pricing, factors };
   });
   scored.sort((a, b) => b.factors.implied_value_usd - a.factors.implied_value_usd || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+
+  // Sensitivity ranks: the same board priced at the global median multiple throughout, so a
+  // reader can see how far the category evidence alone moves each protocol.
+  const byGlobal = [...scored].sort((a, b) => b.factors.value_at_global_usd - a.factors.value_at_global_usd || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  const rankAtGlobal = new Map(byGlobal.map((s, i) => [s.p.slug, i + 1]));
 
   // Radar score, the dashboard's triage number: mostly implied value, then momentum, then an
   // earliness term that favours value still early in a protocol's tokenless life.
@@ -572,6 +614,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     farm_capital_usd: capitalFor(s.p) + 25,
     farm_chain: farmChain(s.p).chain,
     farm_hold_days: holdDaysFor(s.factors.age_days),
+    rank_at_global: rankAtGlobal.get(s.p.slug) ?? i + 1,
   }));
 
   const live: LiveRow[] = snapshot.protocols
@@ -590,7 +633,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     }));
 
   const categories = [...byCategory.values()]
-    .map((c) => ({ category: c.category, multiple: c.multiple, peer_count: c.peer_count, peer_median: c.peer_median }))
+    .map((c) => ({ category: c.category, multiple: c.multiple, multiple_low: c.multiple_low, multiple_high: c.multiple_high, peer_count: c.peer_count, peer_median: c.peer_median }))
     .sort((a, b) => b.multiple - a.multiple || (a.category < b.category ? -1 : 1));
 
   const radar: RadarData = {
@@ -604,6 +647,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     categories,
+    peer_ratio_q1: globalQ1,
+    peer_ratio_q3: globalQ3,
     scale_beta: scale.beta,
     tvl_ref_usd: scale.tvl_ref_usd,
     loo: looCheck(snapshot),
@@ -628,6 +673,7 @@ export function boardJson(board: BoardRow[]): string {
     tier: r.tier,
     token_status: 'records-no-token',
     implied_value_usd: r.implied_value_usd,
+    value_band_usd: { low: r.factors.value_low_usd, high: r.factors.value_high_usd },
     radar_score: r.radar_score,
     model: {
       version: MODEL_VERSION,
@@ -637,6 +683,7 @@ export function boardJson(board: BoardRow[]): string {
       maturity_multiplier: r.factors.maturity_multiplier,
       breadth_multiplier: r.factors.breadth_multiplier,
       live_peers_in_category: r.peer_count,
+      rank_at_global_median: r.rank_at_global,
     },
     farm_steps: r.farm_steps,
   }));

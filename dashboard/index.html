@@ -34,6 +34,24 @@
   </div>
 </section>
 
+<section class="glance" aria-label="The board at a glance">
+  <div class="glance-card">
+    <h3>Implied values, all <span id="glance-n"></span> protocols</h3>
+    <div class="hist" id="hist"></div>
+    <p class="glance-note" id="hist-note"></p>
+  </div>
+  <div class="glance-card">
+    <h3>Seven-day momentum</h3>
+    <div id="momentum-map"></div>
+    <p class="glance-note" id="momentum-note"></p>
+  </div>
+  <div class="glance-card">
+    <h3>Where the board sits</h3>
+    <div id="tier-map"></div>
+    <p class="glance-note" id="tier-note"></p>
+  </div>
+</section>
+
 <section class="controls" aria-label="Board filters">
   <label class="ctl grow">Search
     <input id="f-search" type="search" placeholder="Protocol, slug or category…">
@@ -59,11 +77,14 @@
       <option value="change">7-day growth</option>
       <option value="age">Age tokenless</option>
       <option value="score">Radar score</option>
+      <option value="peers">Peer evidence</option>
     </select>
   </label>
   <label class="ctl check"><input id="f-gainers" type="checkbox"> Gainers only</label>
   <div class="count" id="count"></div>
 </section>
+
+<section id="compare" hidden></section>
 
 <main id="board-wrap">
   <table class="board" id="board">
@@ -71,12 +92,12 @@
       <tr>
         <th class="num">Rank</th><th>Protocol</th><th>Category</th><th class="num">TVL</th>
         <th class="num">7-day</th><th class="num">Age</th><th class="num">Multiple</th>
-        <th class="num">Implied value</th><th>Radar score</th><th>Tier</th>
+        <th class="num">Implied value</th><th>Radar score</th><th>Tier</th><th>Compare</th>
       </tr>
     </thead>
     <tbody id="board-body"></tbody>
   </table>
-  <p class="hint">Select a row for the full model breakdown and its farm plan.</p>
+  <p class="hint">Select a row for the full model breakdown, its evidence band and its farm plan. Pin up to three protocols with <b>+</b> to compare them side by side.</p>
 </main>
 
 <section id="detail" hidden></section>

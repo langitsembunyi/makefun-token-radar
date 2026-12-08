@@ -24,7 +24,7 @@ Implied value — what a token would be worth if the protocol's record stayed as
 it is — is built only from the snapshot's own figures:
 
 ```
-implied = TVL × category multiple × momentum × maturity × breadth
+implied = TVL × category multiple × scale × momentum × maturity × breadth
 ```
 
 - **Category multiple**: the median market-cap-to-TVL ratio of the snapshot's
@@ -35,6 +35,11 @@ implied = TVL × category multiple × momentum × maturity × breadth
   with no live peers use the global median. The multiple is clamped to
   [0.04, 1.10]. The market prices live tokens against TVL category by
   category; a pre-token protocol is priced the way its category is priced.
+- **Scale**: live tokens trade at lower multiples as TVL grows. The model
+  fits that slope from the live peers at run time (log multiple on log TVL,
+  net of the category multiple; about −0.32 in this snapshot) and applies
+  `(TVL / median live TVL)^beta`, clamped to [0.4, 2.5], so a giant is not
+  priced like a minnow.
 - **Momentum**: `1 + 0.004 × clamp(change_7d, −25, +50)`. One violent week
   cannot decide the board; unreported change counts as flat.
 - **Maturity**: `0.75 + 0.45 × (1 − exp(−age_days / 540))`, age from
@@ -43,8 +48,20 @@ implied = TVL × category multiple × momentum × maturity × breadth
 - **Breadth**: `1 + 0.02 × min(chains − 1, 10)`. Distribution a token would
   inherit, capped so chain count cannot swamp TVL.
 
+The model checks itself leave-one-out on the snapshot's 128 live tokens:
+price each one from the other 127 and the median prediction lands within
+×3.9 of its real market cap (×5.2 without the scale factor). The dashboard
+prints that check. Every value also carries an **evidence band** — the
+category peers' first-to-third-quartile multiples, shrunk toward the global
+quartiles with the same prior weight, priced through the same five
+factors — and a **sensitivity rank**: where the protocol would sit if
+everyone were priced at the global median multiple. Bands that overlap
+mean the peer evidence cannot separate two protocols, whatever the point
+ranks say; the dashboard's compare tray pins up to three protocols side by
+side to make that visible.
+
 No protocol name is special-cased: the same function scores every row, and
-the dashboard prints each row's four factors so any value can be recomputed
+the dashboard prints each row's five factors so any value can be recomputed
 by hand. Protocols whose token already trades are set aside as the pricing
 evidence, never ranked. The house watchlist is covered in full and treated
 as a floor: above-floor protocols it left out and early protocols below the
